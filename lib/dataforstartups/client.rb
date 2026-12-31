@@ -69,6 +69,12 @@ module DataForStartups
       request_json(:get, "/v1/datasets/#{slug}", retryable: true, authenticate: true)
     end
 
+    # One page: { "rows" => [...], "next_cursor" => "..." or nil }. It also has
+    # "preview_limited" => true when the Free plan sees only 25 rows of the dataset.
+    #
+    # A page can have fewer rows than the limit and still have a "next_cursor". That happens
+    # when the rows of the month run out: the next call then raises PaymentRequiredError with
+    # code "row_limit_reached".
     def query_dataset(dataset, filters: nil, sort: nil, limit: nil, cursor: nil)
       slug = encode_path_segment(dataset)
       payload = {}
@@ -90,6 +96,9 @@ module DataForStartups
       query_dataset(dataset, filters: filters, sort: sort, limit: limit, cursor: cursor)
     end
 
+    # Yields the rows of every page, and asks for a page only when the one before is done.
+    # Rows count against the month, so take them in a block. If a later page fails, you have
+    # them already. `each_query_row(...).to_a` drops them when it raises.
     def each_query_row(dataset, filters: nil, sort: nil, limit: nil, cursor: nil, &block)
       return enum_for(:each_query_row, dataset, filters: filters, sort: sort, limit: limit, cursor: cursor) unless block
 
@@ -119,6 +128,8 @@ module DataForStartups
       nil
     end
 
+    # Makes a CSV or JSON file. The link in "url" works for 15 minutes and 3 downloads.
+    # Exports need a paid plan, and every row in the file counts against the month.
     def export_dataset(dataset, format:, filters: nil)
       slug = encode_path_segment(dataset)
       payload = { "format" => format.to_s }
@@ -336,8 +347,9 @@ module DataForStartups
         PaymentRequiredError.new(
           message,
           status: status,
-          code: code || "payment_required",
-          checkout_url: payload["checkout_url"]
+          code: code,
+          checkout_url: payload["checkout_url"],
+          resets_at: payload["resets_at"]
         )
       when 404
         NotFoundError.new(message, status: status, code: code || "not_found")
