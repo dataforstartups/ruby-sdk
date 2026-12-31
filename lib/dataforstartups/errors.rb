@@ -31,11 +31,19 @@ module DataForStartups
   class AuthenticationError < Error
   end
 
+  # HTTP 402. #code is what the API sent:
+  # - "payment_required": the Free plan does not include this.
+  # - "row_limit_reached": the rows of this month are used up, or an export has more rows
+  #   than are left. #resets_at says when new ones come.
   class PaymentRequiredError < Error
+    # Where to upgrade. Nil when a bigger plan does not help.
     attr_reader :checkout_url
+    # ISO 8601 string, or nil when the API did not send it.
+    attr_reader :resets_at
 
-    def initialize(message = nil, status: 402, code: "payment_required", checkout_url: nil)
+    def initialize(message = nil, status: 402, code: nil, checkout_url: nil, resets_at: nil)
       @checkout_url = checkout_url
+      @resets_at = resets_at
       super(message, status: status, code: code)
     end
 
@@ -44,6 +52,7 @@ module DataForStartups
       parts << " status=#{status.inspect}" unless status.nil?
       parts << " code=#{code.inspect}" unless code.nil?
       parts << " checkout_url=#{checkout_url.inspect}" unless checkout_url.nil?
+      parts << " resets_at=#{resets_at.inspect}" unless resets_at.nil?
       parts << ">"
       parts.join
     end

@@ -49,7 +49,8 @@ class ClientTest < Minitest::Test
             { "id" => "mac-app-directories", "schema_family" => "directory" },
             { "id" => "x-launches", "schema_family" => "x_launch" },
             { "id" => "startup-credits", "schema_family" => "perk" },
-            { "id" => "oss-perks", "schema_family" => "perk" }
+            { "id" => "oss-perks", "schema_family" => "perk" },
+            { "id" => "moon-bases", "schema_family" => "moon_base", "access" => "invite_only" }
           ]
         }
       )
@@ -58,7 +59,8 @@ class ClientTest < Minitest::Test
     client = DataForStartups::Client.new(token: SECRET_TOKEN, http_adapter: adapter)
     datasets = client.list_datasets
 
-    assert_equal 7, datasets.length
+    assert_equal 8, datasets.length
+    assert_equal({ "id" => "moon-bases", "schema_family" => "moon_base", "access" => "invite_only" }, datasets.last)
     assert_equal "startup-directories", datasets.first["id"]
     assert_equal 1, captured.length
     assert_equal :get, captured.first[:method]
@@ -240,6 +242,42 @@ class ClientTest < Minitest::Test
     assert_equal "payment_required", error.code
     assert_equal checkout, error.checkout_url
     assert_includes error.message, "25-row limit"
+  end
+
+  def test_402_keeps_the_code_message_and_reset_time_of_the_api
+    body = {
+      "error" => "row_limit_reached",
+      "message" => "You used the 300 rows of this month.",
+      "resets_at" => "2027-01-01T00:00:00.000Z"
+    }
+    [body, body.merge("error" => "seat_limit_reached")].each do |payload|
+      adapter = ->(**) { json_response(payload, status: 402) }
+      client = DataForStartups::Client.new(token: SECRET_TOKEN, http_adapter: adapter)
+      error = assert_raises(DataForStartups::PaymentRequiredError) { client.query_dataset("moon-bases") }
+
+      assert_equal payload["error"], error.code
+      assert_equal "You used the 300 rows of this month.", error.message
+      assert_equal "2027-01-01T00:00:00.000Z", error.resets_at
+      assert_nil error.checkout_url
+    end
+  end
+
+  def test_rows_are_yielded_before_a_later_page_fails
+    adapter = lambda do |method:, url:, headers:, body:|
+      if JSON.parse(body)["cursor"]
+        json_response({ "error" => "row_limit_reached", "message" => "No rows left." }, status: 402)
+      else
+        json_response({ "rows" => [{ "id" => "row-1" }, { "id" => "row-2" }], "next_cursor" => "cursor-2" })
+      end
+    end
+    client = DataForStartups::Client.new(token: SECRET_TOKEN, http_adapter: adapter)
+
+    rows = []
+    error = assert_raises(DataForStartups::PaymentRequiredError) do
+      client.each_query_row(DataForStartups::Datasets::ANGEL_INVESTORS) { |row| rows << row["id"] }
+    end
+    assert_equal "row_limit_reached", error.code
+    assert_equal %w[row-1 row-2], rows
   end
 
   def test_400_invalid_request_and_404_not_found
